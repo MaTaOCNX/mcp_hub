@@ -38,6 +38,26 @@ macOS / Linux:
 ./McpHub pve=http://192.168.1.37:3001/mcp ssh=http://192.168.1.37:3002/mcp
 ```
 
+### Upstreams that need a token
+
+A bearer token comes from the hub's environment, never from an argument (arguments show in process lists):
+
+| Variable | Meaning |
+|---|---|
+| `MCPHUB_TOKEN_FILE_<PREFIX>` | Path of a file holding the token. Read for each request, so a new token needs no restart |
+| `MCPHUB_TOKEN_<PREFIX>` | The token itself; wins over the file |
+
+`<PREFIX>` is the upstream's prefix in upper case, with `-` written as `_`. The token goes out as
+`Authorization: Bearer ...`, only to that upstream, and only over HTTPS or to this machine: the hub refuses to
+start with a token on a plain `http://` LAN address. OAuth sign-in is not supported.
+
+Example, Cloudflare's own MCP server with a [Cloudflare API token](https://dash.cloudflare.com/profile/api-tokens):
+
+```json
+"args": ["cf=https://mcp.cloudflare.com/mcp"],
+"env": { "MCPHUB_TOKEN_FILE_CF": "C:\\Users\\<you>\\.mcphub\\cf.token" }
+```
+
 stdout carries JSON-RPC only; all diagnostics go to stderr (visible in Claude's MCP log).
 
 ## Claude Desktop configuration

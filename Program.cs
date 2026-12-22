@@ -4,6 +4,10 @@
 // Usage: McpHub.exe prefix=url [prefix=url ...]
 //   e.g. McpHub.exe pve=http://192.168.1.37:3001/mcp ssh=http://192.168.1.37:3002/mcp
 //
+// An upstream that needs a bearer token gets it from the environment, never from an argument:
+//   MCPHUB_TOKEN_<PREFIX>=<token>  or  MCPHUB_TOKEN_FILE_<PREFIX>=<path of a file holding it>
+//   (prefix in upper case, '-' written as '_'). Sent only over HTTPS or to this machine.
+//
 // stdout carries JSON-RPC only; all diagnostics go to stderr (Claude's MCP log).
 
 using System.Buffers;
@@ -39,7 +43,8 @@ internal static class Program
                 Log.Write($"Duplicate prefix '{prefix}'.");
                 return 2;
             }
-            upstreams.Add(new Upstream(prefix, url));
+            if (!UpstreamToken.TryCreate(prefix, url, out var token)) return 2;
+            upstreams.Add(new Upstream(prefix, url, token));
         }
 
         if (upstreams.Count == 0)
@@ -312,8 +317,56 @@ internal sealed class Hub
     }
 }
 
+/// <summary>
+/// The bearer token of one upstream, from MCPHUB_TOKEN_&lt;PREFIX&gt; or a file named by
+/// MCPHUB_TOKEN_FILE_&lt;PREFIX&gt;. The file is read for each request, so a new token needs no restart.
+/// </summary>
+internal sealed class UpstreamToken
+{
+    private readonly string? _value;
+    private readonly string? _file;
+
+    private UpstreamToken(string? value, string? file) => (_value, _file) = (value, file);
+
+    /// <summary>False when the settings are unusable; <paramref name="token"/> is null when none are set.</summary>
+    public static bool TryCreate(string prefix, Uri url, out UpstreamToken? token)
+    {
+        var name = prefix.ToUpperInvariant().Replace('-', '_');
+        var value = Environment.GetEnvironmentVariable($"MCPHUB_TOKEN_{name}")?.Trim();
+        var file = Environment.GetEnvironmentVariable($"MCPHUB_TOKEN_FILE_{name}")?.Trim();
+        token = null;
+        if (string.IsNullOrEmpty(value) && string.IsNullOrEmpty(file)) return true;
+        if (url.Scheme != Uri.UriSchemeHttps && !url.IsLoopback)
+        {
+            Log.Write($"[{prefix}] has a token but its URL is not HTTPS; refusing to send the token in the clear.");
+            return false;
+        }
+        token = new UpstreamToken(value, file);
+        return true;
+    }
+
+    /// <summary>The token to send. Throws HttpRequestException (never showing the token) when it can't be read.</summary>
+    public string Read()
+    {
+        if (!string.IsNullOrEmpty(_value)) return Check(_value, "the environment");
+        try
+        {
+            return Check(File.ReadAllText(_file!).Trim(), _file!);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            throw new HttpRequestException($"cannot read the token file {_file}: {e.GetType().Name}");
+        }
+    }
+
+    private static string Check(string token, string source) =>
+        token.Length > 0 && token.All(c => c is > ' ' and < '\x7f')
+            ? token
+            : throw new HttpRequestException($"the token in {source} is empty or has spaces or other invalid characters");
+}
+
 /// <summary>One remote MCP server reached over Streamable HTTP.</summary>
-internal sealed class Upstream(string prefix, Uri url)
+internal sealed class Upstream(string prefix, Uri url, UpstreamToken? token)
 {
     public const string ProtocolVersion = "2025-06-18";
 
@@ -400,6 +453,7 @@ internal sealed class Upstream(string prefix, Uri url)
         {
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
             using var request = new HttpRequestMessage(HttpMethod.Delete, Url);
+            Authorize(request);
             request.Headers.TryAddWithoutValidation("Mcp-Session-Id", sid);
             (await Http.SendAsync(request, cts.Token)).Dispose();
         }
@@ -542,11 +596,17 @@ internal sealed class Upstream(string prefix, Uri url)
             Log.Write($"[{Prefix}] POST of {Json.Str(message["method"]) ?? "response"} returned HTTP {(int)response.StatusCode}.");
     }
 
+    private void Authorize(HttpRequestMessage request)
+    {
+        if (token is not null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.Read());
+    }
+
     private HttpRequestMessage BuildPost(JsonObject message)
     {
         var content = new ByteArrayContent(Json.ToUtf8(message));
         content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
         var request = new HttpRequestMessage(HttpMethod.Post, Url) { Content = content };
+        Authorize(request);
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
         if (_sessionId is { } sid) request.Headers.TryAddWithoutValidation("Mcp-Session-Id", sid);
