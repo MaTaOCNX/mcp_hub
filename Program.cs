@@ -2,7 +2,7 @@
 // remote MCP servers over Streamable HTTP. Tools are exposed as "<prefix>_<tool>".
 //
 // Usage: McpHub.exe prefix=url [prefix=url ...]
-//   e.g. McpHub.exe pve=http://192.168.1.37:3001/mcp ssh=http://192.168.1.37:3002/mcp
+//   e.g. McpHub.exe pve=http://192.168.1.10:3001/mcp ssh=http://192.168.1.10:3002/mcp
 //
 // An upstream that needs a bearer token gets it from the environment, never from an argument:
 //   MCPHUB_TOKEN_<PREFIX>=<token>  or  MCPHUB_TOKEN_FILE_<PREFIX>=<path of a file holding it>
@@ -217,7 +217,7 @@ internal sealed class Hub
             foreach (var tool in list)
             {
                 tool["name"] = $"{upstream.Prefix}_{Json.Str(tool["name"])}";
-                tools.Add(tool);
+                tools.Add((JsonNode)tool); // the generic Add<T> is not AOT-safe
             }
         }
         _listedOnce = true;

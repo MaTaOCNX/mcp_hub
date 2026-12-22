@@ -1,8 +1,19 @@
 # McpHub
 
-A single stdio MCP server for Claude Desktop that fans out to several remote MCP servers over **Streamable HTTP**.
+[![CI](https://github.com/MaTaOCNX/mcp_hub/actions/workflows/ci.yml/badge.svg)](https://github.com/MaTaOCNX/mcp_hub/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Claude Desktop only needs one entry; McpHub connects to each upstream server, merges their tools, and exposes them as `<prefix>_<tool>`.
+One local [MCP](https://modelcontextprotocol.io) server that connects Claude to many remote ones. Written in C# on .NET 10, with no third-party runtime packages, and published as a single native executable.
+
+I built it for my home lab, where each tool server (Proxmox, SSH, Kubernetes and others) runs on its own address. Claude needs only one entry; McpHub connects to every upstream server over **Streamable HTTP**, merges their tools, and exposes them as `<prefix>_<tool>`.
+
+```mermaid
+flowchart LR
+    C[Claude Desktop or Claude Code] -- stdio --> H[McpHub]
+    H -- Streamable HTTP --> A[Proxmox MCP server]
+    H -- Streamable HTTP --> B[SSH MCP server]
+    H -- HTTPS + bearer token --> D[Cloud MCP server]
+```
 
 ## Features
 
@@ -29,13 +40,13 @@ Examples:
 Windows:
 
 ```
-McpHub.exe pve=http://192.168.1.37:3001/mcp ssh=http://192.168.1.37:3002/mcp
+McpHub.exe pve=http://192.168.1.10:3001/mcp ssh=http://192.168.1.10:3002/mcp
 ```
 
 macOS / Linux:
 
 ```
-./McpHub pve=http://192.168.1.37:3001/mcp ssh=http://192.168.1.37:3002/mcp
+./McpHub pve=http://192.168.1.10:3001/mcp ssh=http://192.168.1.10:3002/mcp
 ```
 
 ### Upstreams that need a token
@@ -78,8 +89,8 @@ Windows:
     "hub": {
       "command": "C:\\Tools\\McpHub\\McpHub.exe",
       "args": [
-        "pve=http://192.168.1.37:3001/mcp",
-        "ssh=http://192.168.1.37:3002/mcp"
+        "pve=http://192.168.1.10:3001/mcp",
+        "ssh=http://192.168.1.10:3002/mcp"
       ]
     }
   }
@@ -94,8 +105,8 @@ macOS / Linux (use an absolute path; `~` is not expanded):
     "hub": {
       "command": "/usr/local/bin/McpHub",
       "args": [
-        "pve=http://192.168.1.37:3001/mcp",
-        "ssh=http://192.168.1.37:3002/mcp"
+        "pve=http://192.168.1.10:3001/mcp",
+        "ssh=http://192.168.1.10:3002/mcp"
       ]
     }
   }
@@ -105,7 +116,7 @@ macOS / Linux (use an absolute path; `~` is not expanded):
 ### Claude Code
 
 ```
-claude mcp add hub -- /usr/local/bin/McpHub pve=http://192.168.1.37:3001/mcp ssh=http://192.168.1.37:3002/mcp
+claude mcp add hub -- /usr/local/bin/McpHub pve=http://192.168.1.10:3001/mcp ssh=http://192.168.1.10:3002/mcp
 ```
 
 ## Building
@@ -155,8 +166,31 @@ For a quick debug run without AOT:
 dotnet run -- pve=http://localhost:3001/mcp
 ```
 
+## Design choices
+
+- **One server failing must not break the rest.** An upstream that is down is left out of the tool list, checked again every 30 seconds, and announced to the client when it comes back.
+- **Retry only when it is safe.** An expired session (HTTP 404) is renewed and the call is sent again, because the server never ran it. After a network error the call is not repeated, because it may already have run.
+- **Tokens stay private.** They come from the environment or a file, never from arguments. Each goes only to its own upstream, and the hub refuses to start if a token would travel over plain HTTP to another machine.
+- **Small and quick to start.** Native AOT gives one executable that needs no .NET runtime.
+
+## Tests
+
+```
+dotnet test tests/McpHub.Tests
+```
+
+The tests start the real program, talk to it over stdio as an MCP client does, and connect it to fake upstream servers over HTTP. They cover routing, JSON and event-stream replies, unavailable servers, expired sessions and token handling. CI runs them on every push to `main` and every pull request, together with a Native AOT build.
+
 ## Notes
 
 - System proxies are bypassed (intended for LAN servers).
 - Server-to-client requests other than `ping` (sampling, elicitation, roots) are answered with "method not found".
 - Tool calls have no hub-side timeout; they end when the upstream replies or the client cancels.
+
+## How it was built
+
+I wrote this with an AI coding agent (Claude Code): I set the requirements and use the hub in my home lab.
+
+## License
+
+[MIT](LICENSE)
